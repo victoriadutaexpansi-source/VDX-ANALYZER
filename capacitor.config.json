@@ -1,0 +1,11 @@
+{
+  "appId": "com.victoriaduta.cardiacscan",
+  "appName": "Cardiac Scan",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#07111b"
+  }
+}

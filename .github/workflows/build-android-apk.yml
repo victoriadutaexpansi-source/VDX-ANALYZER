@@ -1,0 +1,140 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install ImageMagick for Android Icons
+        run: sudo apt-get update && sudo apt-get install -y imagemagick
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Remove raw capture file from APK bundle
+        run: rm -f dist/assets/aistudio/NEW_PCA_*.txt
+
+      - name: Install Capacitor Android (v6)
+        run: npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 --legacy-peer-deps
+
+      - name: Generate Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Apply custom app icon to all Android densities
+        run: |
+          ICON_SRC="public/pwa-512x512.png"
+          MASK_SRC="public/pwa-maskable-512x512.png"
+          RES_DIR="android/app/src/main/res"
+
+          gen_icon() {
+            DIR="$1"
+            SIZE="$2"
+            FG_SIZE="$3"
+            mkdir -p "$RES_DIR/$DIR"
+            convert "$ICON_SRC" -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "$RES_DIR/$DIR/ic_launcher.png"
+            convert "$ICON_SRC" -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" \
+              \( -size "${SIZE}x${SIZE}" xc:black -fill white -draw "circle $(($SIZE/2)),$(($SIZE/2)) $(($SIZE/2)),1" \) \
+              -alpha off -compose CopyOpacity -composite "$RES_DIR/$DIR/ic_launcher_round.png"
+            convert "$MASK_SRC" -resize "${FG_SIZE}x${FG_SIZE}" -gravity center -background "#07111b" -extent "${FG_SIZE}x${FG_SIZE}" "$RES_DIR/$DIR/ic_launcher_foreground.png"
+          }
+
+          gen_icon "mipmap-mdpi"    48  108
+          gen_icon "mipmap-hdpi"    72  162
+          gen_icon "mipmap-xhdpi"   96  216
+          gen_icon "mipmap-xxhdpi"  144 324
+          gen_icon "mipmap-xxxhdpi" 192 432
+
+          cat > "$RES_DIR/values/ic_launcher_background.xml" << 'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#07111b</color>
+          </resources>
+          XML
+
+      - name: Configure landscape mode and QRMA-999 USB host support
+        run: |
+          mkdir -p android/app/src/main/res/xml
+          cp android-res/device_filter.xml android/app/src/main/res/xml/device_filter.xml
+
+          python3 - << 'PY'
+          import re
+          mf = 'android/app/src/main/AndroidManifest.xml'
+          with open(mf, 'r', encoding='utf-8') as f:
+              txt = f.read()
+
+          if 'android.hardware.usb.host' not in txt:
+              txt = txt.replace(
+                  '<application',
+                  '<uses-feature android:name="android.hardware.usb.host" android:required="false" />\n    <application',
+                  1
+              )
+
+          if 'android:screenOrientation=' not in txt:
+              txt = re.sub(
+                  r'(<activity\b[^>]*android:name="\.MainActivity")',
+                  r'\1 android:screenOrientation="sensorLandscape"',
+                  txt,
+                  count=1
+              )
+
+          if 'android.hardware.usb.action.USB_DEVICE_ATTACHED' not in txt:
+              meta = (
+                  '            <intent-filter>\n'
+                  '                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />\n'
+                  '            </intent-filter>\n'
+                  '            <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/device_filter" />\n'
+              )
+              txt = txt.replace('</activity>', meta + '        </activity>', 1)
+
+          with open(mf, 'w', encoding='utf-8') as f:
+              f.write(txt)
+          print('Updated AndroidManifest.xml cleanly')
+          PY
+
+      - name: Sync Capacitor web assets
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../CardiacScan-QRMA999.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CardiacScan-QRMA999-APK
+          path: CardiacScan-QRMA999.apk
+          retention-days: 30
